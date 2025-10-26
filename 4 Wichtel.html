@@ -1,0 +1,149 @@
+<!doctype html>
+
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Wichtel-Domino (anonym, inaktiv)</title>
+  <style>
+    :root{--bg:#0f172a;--card:#f8fafc;--accent:#06b6d4}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Helvetica,Arial}
+    body{background:linear-gradient(180deg,#071024 0%, #0b2440 100%);color:var(--card);display:flex;align-items:center;justify-content:center;padding:24px}
+    .board{display:grid;grid-template-columns:repeat(4,200px);gap:18px}
+    .card{width:200px;height:120px;background:linear-gradient(180deg,#e6eef6,#ffffff);border-radius:12px;box-shadow:0 8px 20px rgba(2,6,23,.6);display:flex;align-items:center;justify-content:center;cursor:pointer;position:relative;user-select:none;transition:transform .18s}
+    .card.used{filter:grayscale(.4);opacity:.85;cursor:not-allowed;transform:translateY(4px)}
+    .name{font-weight:700;color:#0b2440;font-size:1.05rem}
+    header{width:100%;text-align:center;margin-bottom:18px}
+    h1{color:#e6f2fb;margin:0;font-size:1.2rem}
+    p{color:#c7d9ea;margin:6px 0 0;font-size:.9rem}
+    .modal{position:fixed;inset:0;background:rgba(2,6,23,.6);display:flex;align-items:center;justify-content:center;z-index:40;visibility:hidden;opacity:0;transition:opacity .15s,visibility .15s}
+    .modal.show{visibility:visible;opacity:1}
+    .dialog{background:#fff;color:#0b2440;padding:22px;border-radius:12px;min-width:320px;max-width:90vw;box-shadow:0 10px 30px rgba(2,6,23,.6)}
+    .recipient{font-size:1.3rem;font-weight:800;margin:8px 0}
+    .hint{font-size:.9rem;color:#334155}
+    .btn{margin-top:12px;padding:10px 14px;border-radius:8px;border:0;cursor:pointer;background:var(--accent);color:#042029;font-weight:700}
+    .controls{margin-top:14px;display:flex;gap:10px;justify-content:center}
+    .small{font-size:.8rem;color:#dbeafe}
+    footer{margin-top:16px;text-align:center;color:#9fb6d0;font-size:.85rem}
+    @media (max-width:760px){.board{grid-template-columns:repeat(2,1fr)}.card{width:100%}}
+  </style>
+</head>
+<body>
+  <div>
+    <header>
+      <h1>Wichtel-Domino — anonym & inaktiv</h1>
+      <p>Klicke deinen Namen, sieh deinen Zieh-Empfänger kurz an. Danach bleibt die Karte anonym und inaktiv.</p>
+    </header><div class="board" id="board"></div>
+
+<footer>
+  <div class="small">Hinweis: Diese Implementation ist clientseitig. Für starke Geheimhaltung empfiehlt sich ein Server- oder Papier-Losverfahren.</div>
+</footer>
+
+  </div>  <div class="modal" id="modal">
+    <div class="dialog">
+      <div class="hint">Dein Wichtel-Empfänger:</div>
+      <div class="recipient" id="recipient">—</div>
+      <div class="hint">Merke dir die Person heimlich; drücke <strong>Verstanden</strong>, dann wird die Karte dauerhaft inaktiv. Diese Seite zeigt danach nicht mehr, wen du gezogen hast.</div>
+      <div class="controls">
+        <button class="btn" id="okBtn">Verstanden</button>
+        <button class="btn" id="cancelBtn" style="background:#e2e8f0">Abbrechen</button>
+      </div>
+    </div>
+  </div>  <script>
+    // Teilnehmer (vom Benutzer geliefert)
+    const participants = ["Anneliese","Gerhard","Anca","Carsten","Nang","Ecki","Nook","Gam"];
+
+    // DOM-Elemente
+    const board = document.getElementById('board');
+    const modal = document.getElementById('modal');
+    const recipientEl = document.getElementById('recipient');
+    const okBtn = document.getElementById('okBtn');
+    const cancelBtn = document.getElementById('cancelBtn');
+
+    // Lokaler Status: gespeicherte 'benutzt'-Flags in localStorage
+    const USED_KEY = 'wichtel_used_flags_v1';
+
+    function loadUsed(){
+      try{ const s = localStorage.getItem(USED_KEY); return s ? JSON.parse(s) : {} }catch(e){return {}} }
+    function saveUsed(u){ localStorage.setItem(USED_KEY, JSON.stringify(u)); }
+
+    // Erzeuge eine Zufalls-Zuweisung ohne Selbstzuweisungen (Derangement)
+    function derangement(arr){
+      const n = arr.length;
+      let idx = Array.from({length:n}, (_,i)=>i);
+      // Fisher-Yates shuffle until no fixed points (expected few iterations for small n)
+      let attempt=0;
+      do{
+        for(let i=n-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[idx[i],idx[j]]=[idx[j],idx[i]]}
+        attempt++;
+        // protect infinite loop theoretically
+        if(attempt>1000) break;
+      }while(idx.some((v,i)=>v===i));
+      return idx.map(i=>arr[i]);
+    }
+
+    // Assignments in memory only (not persisted). Once someone confirms, we delete that mapping and mark used.
+    let assignments = null;
+
+    function initAssignments(){
+      // Try to keep a stable assignment for this browser session so that the correct recipient shows on first click.
+      // Stored under sessionStorage only for the session; it will be removed step-by-step to keep anonymity.
+      const key = 'wichtel_assign_v1';
+      try{
+        const s = sessionStorage.getItem(key);
+        if(s){ assignments = JSON.parse(s); return }
+      }catch(e){}
+      const recipients = derangement(participants.slice());
+      assignments = {};
+      participants.forEach((p,i)=> assignments[p] = recipients[i]);
+      try{ sessionStorage.setItem(key, JSON.stringify(assignments)); }catch(e){}
+    }
+
+    // UI: bau Board
+    function renderBoard(){
+      board.innerHTML = '';
+      const used = loadUsed();
+      participants.forEach(name=>{
+        const card = document.createElement('button');
+        card.className = 'card';
+        if(used[name]) card.classList.add('used');
+        card.setAttribute('data-name', name);
+        card.innerHTML = `<div class='name'>${name}</div>`;
+        card.addEventListener('click', ()=>onCardClick(name, card));
+        if(used[name]) card.disabled = true;
+        board.appendChild(card);
+      });
+    }
+
+    function onCardClick(name, cardEl){
+      const used = loadUsed();
+      if(used[name]) return; // safety
+      // Reveal recipient in modal (only visible to the clicker). We DO NOT write the recipient to localStorage.
+      const rec = assignments && assignments[name];
+      if(!rec){ alert('Zuweisungen sind nicht (mehr) verfügbar. Bitte Seite neu laden, falls ein Fehler auftrat.'); return }
+      recipientEl.textContent = rec;
+      modal.classList.add('show');
+
+      // OK: mark used and remove assignment so it can't be revealed again
+      okBtn.onclick = ()=>{
+        modal.classList.remove('show');
+        // Mark as used persistently but keep anonymity by NOT saving the revealed recipient anywhere
+        const u = loadUsed(); u[name] = true; saveUsed(u);
+        // remove mapping for this giver
+        try{ delete assignments[name]; sessionStorage.setItem('wichtel_assign_v1', JSON.stringify(assignments)); }catch(e){}
+        renderBoard();
+      };
+
+      // Cancel: just close modal, do not mark used
+      cancelBtn.onclick = ()=>{ modal.classList.remove('show'); };
+    }
+
+    // Initialisierung
+    initAssignments();
+    renderBoard();
+
+    // Extra: Button um alles zurückzusetzen (nur lokal)
+    window.resetWichtel = function(){ if(confirm('Lokal gespeicherte "benutzt"-Zustände entfernen?')){ localStorage.removeItem(USED_KEY); sessionStorage.removeItem('wichtel_assign_v1'); initAssignments(); renderBoard(); alert('Zurückgesetzt.') } }
+
+  </script></body>
+</html>
